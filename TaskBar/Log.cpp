@@ -1,67 +1,122 @@
+#include "targetver.h"
 #include "Log.h"
 
-#include <cstdio>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
-const wchar_t* Log::APP_NAME = L"Aria2 Manager";
+#include <cstdio>
+#include <string>
+
+namespace {
+
+const wchar_t* const kAppName = L"Aria2 Manager";
+
+void WriteConsoleText(HANDLE hOut, const wchar_t* text, size_t len) {
+	if (len == 0) {
+		return;
+	}
+	DWORD written = 0;
+	WriteConsoleW(hOut, text, static_cast<DWORD>(len), &written, nullptr);
+}
+
+} // namespace
 
 #ifdef _DEBUG
-Log::LogLevel_T Log::LogLevel = LOG_DEBUG;
+Log::Level Log::level_ = Log::Level::Debug;
 #else
-Log::LogLevel_T Log::LogLevel = Log::LOG_INFO;
+Log::Level Log::level_ = Log::Level::Info;
 #endif
 
-void Log::LogMessage(LogLevel_T logType, const wchar_t* format, va_list args) {
-	if (logType <= LogLevel) {
-		wprintf(L"\n");
-		wprintf(L"%ls %ls ", APP_NAME, GetLogLevelString(logType));
-		vwprintf(format, args);
-		wprintf(L"\n");
-	}
+void Log::SetLevel(Level level) {
+	level_ = level;
 }
 
 void Log::Debug(const wchar_t* format, ...) {
 	va_list args;
 	va_start(args, format);
-	LogMessage(LOG_DEBUG, format, args);
+	Write(Level::Debug, format, args);
 	va_end(args);
 }
 
 void Log::Info(const wchar_t* format, ...) {
 	va_list args;
 	va_start(args, format);
-	LogMessage(LOG_INFO, format, args);
+	Write(Level::Info, format, args);
 	va_end(args);
 }
 
 void Log::Warn(const wchar_t* format, ...) {
 	va_list args;
 	va_start(args, format);
-	LogMessage(LOG_WARN, format, args);
+	Write(Level::Warn, format, args);
 	va_end(args);
 }
 
 void Log::Error(const wchar_t* format, ...) {
 	va_list args;
 	va_start(args, format);
-	LogMessage(LOG_ERROR, format, args);
+	Write(Level::Error, format, args);
 	va_end(args);
 }
 
-void Log::SetLogLevel(const LogLevel_T level) {
-	Log::LogLevel = level;
-}
-
-const wchar_t* Log::GetLogLevelString(LogLevel_T level) {
-	switch (level) {
-	case Log::LOG_DEBUG:
-		return L"\x1b[34m[DEBUG]\x1b[0m";
-	case Log::LOG_INFO:
-		return L"\x1b[32m[INFO]\x1b[0m";
-	case Log::LOG_WARN:
-		return L"\x1b[33m[WARN]\x1b[0m";
-	case Log::LOG_ERROR:
-		return L"\x1b[31m[ERROR]\x1b[0m";
-	default:
-		return L"[UNKNOWN]";
+void Log::Write(Level level, const wchar_t* format, va_list args) {
+	if (level > level_ || format == nullptr) {
+		return;
 	}
+
+	HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (hOut == nullptr || hOut == INVALID_HANDLE_VALUE) {
+		return;
+	}
+	CONSOLE_SCREEN_BUFFER_INFO csbi = {};
+	if (!GetConsoleScreenBufferInfo(hOut, &csbi)) {
+		return;
+	}
+
+	va_list argsCopy;
+	va_copy(argsCopy, args);
+	int needed = _vscwprintf(format, argsCopy);
+	va_end(argsCopy);
+	if (needed < 0) {
+		return;
+	}
+
+	std::wstring message(static_cast<size_t>(needed) + 1, L'\0');
+	int written = vswprintf_s(&message[0], message.size(), format, args);
+	if (written < 0) {
+		return;
+	}
+	message.resize(static_cast<size_t>(written));
+
+	const wchar_t* tag = L"[INFO]";
+	WORD color = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+	switch (level) {
+	case Level::Error:
+		tag = L"[ERROR]";
+		color = FOREGROUND_RED | FOREGROUND_INTENSITY;
+		break;
+	case Level::Warn:
+		tag = L"[WARN]";
+		color = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+		break;
+	case Level::Info:
+		tag = L"[INFO]";
+		color = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+		break;
+	case Level::Debug:
+		tag = L"[DEBUG]";
+		color = FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
+		break;
+	}
+
+	const WORD bgMask = csbi.wAttributes & (BACKGROUND_BLUE | BACKGROUND_GREEN | BACKGROUND_RED | BACKGROUND_INTENSITY);
+	const std::wstring prefix = std::wstring(L"\n") + kAppName + L" ";
+
+	WriteConsoleText(hOut, prefix.c_str(), prefix.size());
+	SetConsoleTextAttribute(hOut, static_cast<WORD>(bgMask | color));
+	WriteConsoleText(hOut, tag, wcslen(tag));
+	SetConsoleTextAttribute(hOut, csbi.wAttributes);
+	WriteConsoleText(hOut, L" ", 1);
+	WriteConsoleText(hOut, message.c_str(), message.size());
+	WriteConsoleText(hOut, L"\n", 1);
 }
